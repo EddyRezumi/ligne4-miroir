@@ -1,10 +1,12 @@
 import json
 import os
+import re
 import sys
 import time
-from datetime import datetime, timezone
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 SOURCE_HANDLE = "Ligne4_RATP"
@@ -13,7 +15,7 @@ APP_PASSWORD = os.environ.get("BLUESKY_APP_PASSWORD")
 STATE_PATH = Path("state.json")
 FX_API = "https://api.fxtwitter.com"
 BSKY_API = "https://bsky.social/xrpc"
-USER_AGENT = "ligne4-miroir/1.0 (personal, non-commercial mirror)"
+USER_AGENT = "Mozilla/5.0 (compatible; ligne4-miroir/1.0)"
 
 
 def request_json(url, payload=None, headers=None):
@@ -34,23 +36,51 @@ def request_json(url, payload=None, headers=None):
 
 
 def fetch_recent_posts():
-    url = f"{FX_API}/2/profile/{SOURCE_HANDLE}/statuses?count=30"
-    payload = request_json(url)
-    if payload.get("code") != 200:
-        raise RuntimeError(f"FxTwitter a renvoyé le code {payload.get('code')}")
-    results = payload.get("results") or []
+    page_url = f"https://x.com/{SOURCE_HANDLE}"
+    request = urllib.request.Request(
+        page_url,
+        headers={"User-Agent": USER_AGENT, "Accept": "text/html"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            html = response.read().decode("utf-8", "replace")
+    except Exception as exc:
+        raise RuntimeError(f"Impossible de lire la page X : {exc}") from exc
+
+    ids = list(dict.fromkeys(re.findall(
+        rf"/{re.escape(SOURCE_HANDLE)}/status/(\d+)", html
+    )))
+    if not ids:
+        raise RuntimeError("Aucun identifiant de publication trouvé sur X : synchronisation annulée.")
+
     posts = []
-    for item in results:
-        if not item.get("id"):
+    for post_id in ids[:30]:
+        payload = request_json(f"{FX_API}/{SOURCE_HANDLE}/status/{post_id}")
+        tweet = payload.get("tweet") or {}
+        author = tweet.get("author") or {}
+        author_handle = (author.get("screen_name") or author.get("username") or "").lower()
+        if author_handle and author_handle != SOURCE_HANDLE.lower():
             continue
-        author = item.get("author") or {}
-        if author.get("screen_name", "").lower() not in ("", SOURCE_HANDLE.lower()):
+
+        post_text = (tweet.get("text") or tweet.get("full_text") or "").strip()
+        if not post_text:
             continue
-        if not (item.get("text") or "").strip():
-            continue
-        posts.append(item)
+
+        timestamp = tweet.get("created_timestamp")
+        if not timestamp and tweet.get("created_at"):
+            try:
+                timestamp = parsedate_to_datetime(tweet["created_at"]).timestamp()
+            except (TypeError, ValueError, OverflowError):
+                timestamp = 0
+
+        posts.append({
+            "id": str(tweet.get("id") or post_id),
+            "text": post_text,
+            "created_timestamp": float(timestamp or 0),
+        })
+
     if not posts:
-        raise RuntimeError("La timeline X est vide ou indisponible : initialisation annulée par sécurité.")
+        raise RuntimeError("Aucune publication récupérée via FxTwitter : synchronisation annulée.")
     return posts
 
 
@@ -78,12 +108,24 @@ def bluesky_session():
 
 def publish_to_bluesky(session, post):
     post_id = str(post["id"])
-    text = post["text"].strip()
+    post_text = post["text"].strip()
     source_url = f"https://x.com/{SOURCE_HANDLE}/status/{post_id}"
+
+    # Bluesky limite le texte d'un post à 300 graphèmes.
+    if len(post_text) > 300:
+        post_text = post_text[:297].rstrip() + "…"
+
+    created_at = (
+        datetime.fromtimestamp(post["created_timestamp"], timezone.utc)
+        .isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if post.get("created_timestamp")
+        else datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    )
+
     record = {
         "$type": "app.bsky.feed.post",
-        "text": text,
-        "createdAt": datetime.fromtimestamp(float(post["created_timestamp"]), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z") if post.get("created_timestamp") else time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+        "text": post_text,
+        "createdAt": created_at,
         "embed": {
             "$type": "app.bsky.embed.external",
             "external": {
