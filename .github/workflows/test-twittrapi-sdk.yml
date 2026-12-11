@@ -21,24 +21,44 @@ jobs:
         run: |
           python - <<'PY'
           import os
-          import sys
+          import time
           from twittrapi import TwittrAPI
 
           if not os.environ.get("TWITTRAPI_API_KEY"):
               raise SystemExit("Secret TWITTRAPI_API_KEY manquant dans GitHub.")
 
-          try:
-              client = TwittrAPI(response_format="simple")
-              page = client.search.tweets(
-                  "from:Ligne4_RATP -filter:replies",
-                  category="Latest",
-                  count=20,
-              )
-          except Exception as exc:
-              print("Échec de l'appel via le SDK officiel.")
-              print("Type d'erreur:", type(exc).__name__)
-              print("Détail:", str(exc)[:2000])
-              raise SystemExit(1)
+          client = TwittrAPI(response_format="simple")
+          delays = (0, 5, 15)
+          page = None
+
+          for attempt, delay in enumerate(delays, 1):
+              if delay:
+                  print(f"Nouvel essai dans {delay} secondes...")
+                  time.sleep(delay)
+
+              try:
+                  print(f"Appel SDK, tentative {attempt}/{len(delays)}...")
+                  page = client.search.tweets(
+                      "from:Ligne4_RATP -filter:replies",
+                      category="Latest",
+                      count=20,
+                  )
+                  break
+              except Exception as exc:
+                  status = getattr(exc, "status_code", None)
+                  print("Type d'erreur:", type(exc).__name__)
+                  print("HTTP:", status if status is not None else "inconnu")
+                  print("Détail:", str(exc)[:1500])
+
+                  if status == 409 and attempt < len(delays):
+                      print("Erreur TWI-BUSY : nouvelle tentative autorisée.")
+                      continue
+
+                  print("Échec définitif du test.")
+                  raise SystemExit(1)
+
+          if page is None:
+              raise SystemExit("Aucune réponse obtenue après les tentatives.")
 
           if not isinstance(page, dict):
               print("Format de réponse inattendu:", type(page).__name__)
