@@ -1,0 +1,60 @@
+name: Test TwittrAPI Python SDK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install official TwittrAPI SDK
+        run: python -m pip install --upgrade twittrapi
+
+      - name: Test search through official SDK
+        env:
+          TWITTRAPI_API_KEY: ${{ secrets.TWITTRAPI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          from twittrapi import TwittrAPI
+
+          if not os.environ.get("TWITTRAPI_API_KEY"):
+              raise SystemExit("Secret TWITTRAPI_API_KEY manquant dans GitHub.")
+
+          try:
+              client = TwittrAPI(response_format="simple")
+              page = client.search.tweets(
+                  "from:Ligne4_RATP -filter:replies",
+                  category="Latest",
+                  count=20,
+              )
+          except Exception as exc:
+              print("Échec de l'appel via le SDK officiel.")
+              print("Type d'erreur:", type(exc).__name__)
+              print("Détail:", str(exc)[:2000])
+              raise SystemExit(1)
+
+          if not isinstance(page, dict):
+              print("Format de réponse inattendu:", type(page).__name__)
+              raise SystemExit(1)
+
+          tweets = page.get("data") or []
+          print("Recherche TwittrAPI via SDK officiel : OK")
+          print("Nombre de publications:", len(tweets))
+          print("hasNextPage:", page.get("hasNextPage"))
+          print("nextCursor présent:", bool(page.get("nextCursor")))
+
+          for index, tweet in enumerate(tweets[:5], 1):
+              author = tweet.get("author") or {}
+              print(f"--- Publication {index} ---")
+              print("ID:", tweet.get("id", "absent"))
+              print("Auteur:", author.get("username") or author.get("userName") or "non renseigné")
+              print("Date:", tweet.get("createdAt") or "non renseignée")
+              print("Texte:", (tweet.get("text") or "")[:500])
+          PY
