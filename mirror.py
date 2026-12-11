@@ -1,18 +1,45 @@
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 
 SOURCE_HANDLE = "Ligne4_RATP"
 BLUESKY_HANDLE = os.environ.get("BLUESKY_HANDLE") or "ligne4-mirroir.bsky.social"
 APP_PASSWORD = os.environ.get("BLUESKY_APP_PASSWORD")
 STATE_PATH = Path("state.json")
-FX_API = "https://api.fxtwitter.com"
+RSS_URL = f"https://fxtwitter.com/{SOURCE_HANDLE}/feed.xml"
 BSKY_API = "https://bsky.social/xrpc"
 USER_AGENT = "Mozilla/5.0 (compatible; ligne4-miroir/1.0)"
+
+
+class TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("p", "br", "div", "li"):
+            self.parts.append("\\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("p", "div", "li"):
+            self.parts.append("\\n")
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+    def get_text(self):
+        text = "".join(self.parts)
+        lines = [re.sub(r"\\s+", " ", line).strip() for line in text.splitlines()]
+        return "\\n".join(line for line in lines if line).strip()
 
 
 def request_json(url, payload=None, headers=None):
@@ -32,39 +59,74 @@ def request_json(url, payload=None, headers=None):
         raise RuntimeError(f"HTTP {exc.code} sur {url}: {detail[:500]}") from exc
 
 
+def rss_item_text(item):
+    description = item.findtext("description") or ""
+    if description:
+        parser = TextExtractor()
+        parser.feed(unescape(description))
+        text = parser.get_text()
+        if text:
+            return text
+
+    title = item.findtext("title") or ""
+    return unescape(title).strip()
+
+
 def fetch_recent_posts():
-    # Use FxTwitter's documented timeline endpoint instead of scraping x.com,
-    # which may block requests from GitHub-hosted runners.
-    url = f"{FX_API}/2/profile/{SOURCE_HANDLE}/statuses?count=30"
-    payload = request_json(url)
-    results = payload.get("results") or []
+    request = urllib.request.Request(
+        RSS_URL,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/rss+xml, application/xml, text/xml",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        raise RuntimeError(f"HTTP {exc.code} sur le flux RSS : {detail[:500]}") from exc
+
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise RuntimeError(f"Le flux FxTwitter n'est pas un XML RSS valide : {exc}") from exc
+
+    channel = root.find("channel")
+    if channel is None:
+        raise RuntimeError("Le flux FxTwitter ne contient pas de canal RSS.")
+
     posts = []
+    for item in channel.findall("item"):
+        link = (item.findtext("link") or item.findtext("guid") or "").strip()
+        match = re.search(r"/status/(\\d+)", link)
+        if not match:
+            guid = (item.findtext("guid") or "").strip()
+            match = re.search(r"(\\d{10,})", guid)
+        if not match:
+            continue
 
-    for item in results:
-        if item.get("type") not in (None, "status"):
-            continue
-        author = item.get("author") or {}
-        author_handle = (author.get("screen_name") or "").lower()
-        if author_handle and author_handle != SOURCE_HANDLE.lower():
+        post_text = rss_item_text(item)
+        if not post_text:
             continue
 
-        post_id = item.get("id")
-        post_text = (item.get("text") or "").strip()
-        if not post_id or not post_text:
-            continue
+        pub_date = item.findtext("pubDate") or ""
+        try:
+            created_timestamp = parsedate_to_datetime(pub_date).timestamp()
+        except (TypeError, ValueError, OverflowError):
+            created_timestamp = 0
 
         posts.append({
-            "id": str(post_id),
+            "id": match.group(1),
             "text": post_text,
-            "created_timestamp": float(item.get("created_timestamp") or 0),
+            "created_timestamp": created_timestamp,
         })
 
     if not posts:
-        raise RuntimeError(
-            "Aucune publication récupérée via la timeline FxTwitter. "
-            f"Réponse reçue : {json.dumps(payload, ensure_ascii=False)[:500]}"
-        )
-    print(f"{len(posts)} publication(s) récupérée(s) depuis la timeline FxTwitter.")
+        raise RuntimeError("Le flux RSS FxTwitter est accessible, mais aucune publication exploitable n'a été trouvée.")
+
+    print(f"{len(posts)} publication(s) récupérée(s) depuis le flux RSS FxTwitter.")
+    print(f"Dernière mise à jour du flux : {channel.findtext('lastBuildDate') or 'non précisée'}.")
     return posts
 
 
@@ -76,7 +138,7 @@ def load_state():
 
 def save_state(state):
     STATE_PATH.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(state, ensure_ascii=False, indent=2) + "\\n",
         encoding="utf-8",
     )
 
