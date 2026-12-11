@@ -1,4 +1,4 @@
-name: Diagnostic sources X alternatives
+name: Diagnostic flux RSS X
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ jobs:
   diagnose:
     runs-on: ubuntu-latest
     steps:
-      - name: Tester les sources publiques alternatives
+      - name: Tester plusieurs flux RSS publics
         run: |
           python - <<'PY'
           import urllib.request
