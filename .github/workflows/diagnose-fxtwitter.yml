@@ -9,36 +9,47 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Tester plusieurs flux RSS publics
+      - name: Tester plusieurs sources RSS
         run: |
           python - <<'PY'
           import urllib.request
           import urllib.error
+          import xml.etree.ElementTree as ET
 
           urls = [
               "https://fxtwitter.com/Ligne4_RATP/feed.xml",
-              "https://mobile.twstalker.com/Ligne4_RATP",
-              "https://twstalker.com/Ligne4_RATP",
+              "https://fxtwitter.com/Ligne4_RATP/feed.atom.xml",
               "https://rsshub.app/twitter/user/Ligne4_RATP",
+              "https://hub.slarker.me/twitter/user/Ligne4_RATP",
+              "https://nitter.cf/Ligne4_RATP/rss",
+              "https://xitter.cf/Ligne4_RATP/rss",
           ]
 
           for url in urls:
-              print("\\n---", url, "---")
+              print("\\n--- " + url + " ---", flush=True)
               req = urllib.request.Request(
                   url,
-                  headers={"User-Agent": "Mozilla/5.0 (compatible; Ligne4Mirror/1.0)"}
+                  headers={
+                      "User-Agent": "Mozilla/5.0 (compatible; ligne4-miroir/1.0)",
+                      "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml",
+                  },
               )
               try:
-                  with urllib.request.urlopen(req, timeout=25) as response:
+                  with urllib.request.urlopen(req, timeout=20) as response:
                       body = response.read().decode("utf-8", errors="replace")
-                      print("HTTP:", response.status)
-                      print("Content-Type:", response.headers.get("Content-Type"))
-                      print("Body excerpt:", body[:1800].replace("\\n", " "))
+                      print("HTTP:", response.status, flush=True)
+                      print("Content-Type:", response.headers.get("Content-Type"), flush=True)
+                      try:
+                          root = ET.fromstring(body)
+                          items = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
+                          print("XML valide ; éléments:", len(items), flush=True)
+                      except ET.ParseError:
+                          print("Réponse non XML:", body[:500].replace("\\n", " "), flush=True)
               except urllib.error.HTTPError as error:
                   body = error.read().decode("utf-8", errors="replace")
-                  print("HTTP:", error.code)
-                  print("Body:", body[:700])
+                  print("HTTP:", error.code, "Réponse:", body[:500].replace("\\n", " "), flush=True)
               except Exception as error:
-                  print("ERROR:", repr(error))
+                  print("ERREUR:", repr(error), flush=True)
           PY
