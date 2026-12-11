@@ -1,0 +1,141 @@
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+SOURCE_HANDLE = "Ligne4_RATP"
+BLUESKY_HANDLE = os.environ.get("BLUESKY_HANDLE", "ligne4-mirroir.bsky.social")
+APP_PASSWORD = os.environ.get("BLUESKY_APP_PASSWORD")
+STATE_PATH = Path("state.json")
+FX_API = "https://api.fxtwitter.com"
+BSKY_API = "https://bsky.social/xrpc"
+USER_AGENT = "ligne4-miroir/1.0 (personal, non-commercial mirror)"
+
+
+def request_json(url, payload=None, headers=None):
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if data is not None:
+        request_headers["Content-Type"] = "application/json"
+    if headers:
+        request_headers.update(headers)
+    request = urllib.request.Request(url, data=data, headers=request_headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read()
+            return json.loads(raw.decode("utf-8")) if raw else {}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        raise RuntimeError(f"HTTP {exc.code} sur {url}: {detail[:500]}") from exc
+
+
+def fetch_recent_posts():
+    url = f"{FX_API}/2/profile/{SOURCE_HANDLE}/statuses?count=30"
+    payload = request_json(url)
+    if payload.get("code") != 200:
+        raise RuntimeError(f"FxTwitter a renvoyé le code {payload.get('code')}")
+    results = payload.get("results") or []
+    posts = []
+    for item in results:
+        if item.get("type") != "status" or not item.get("id"):
+            continue
+        author = item.get("author") or {}
+        if author.get("screen_name", "").lower() not in ("", SOURCE_HANDLE.lower()):
+            continue
+        if not (item.get("text") or "").strip():
+            continue
+        posts.append(item)
+    return posts
+
+
+def load_state():
+    if not STATE_PATH.exists():
+        return {"initialized": False, "seen_ids": []}
+    return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+
+
+def save_state(state):
+    STATE_PATH.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def bluesky_session():
+    if not APP_PASSWORD:
+        raise RuntimeError("Le secret BLUESKY_APP_PASSWORD n'est pas configuré dans GitHub.")
+    return request_json(
+        f"{BSKY_API}/com.atproto.server.createSession",
+        {"identifier": BLUESKY_HANDLE, "password": APP_PASSWORD},
+    )
+
+
+def publish_to_bluesky(session, post):
+    post_id = str(post["id"])
+    text = post["text"].strip()
+    source_url = f"https://x.com/{SOURCE_HANDLE}/status/{post_id}"
+    record = {
+        "$type": "app.bsky.feed.post",
+        "text": text,
+        "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+        "embed": {
+            "$type": "app.bsky.embed.external",
+            "external": {
+                "uri": source_url,
+                "title": "Publication originale sur X",
+                "description": f"Source : @{SOURCE_HANDLE}",
+            },
+        },
+    }
+    headers = {"Authorization": f"Bearer {session['accessJwt']}"}
+    result = request_json(
+        f"{BSKY_API}/com.atproto.repo.createRecord",
+        {
+            "repo": session["did"],
+            "collection": "app.bsky.feed.post",
+            "record": record,
+        },
+        headers=headers,
+    )
+    print(f"Publication Bluesky créée pour le post X {post_id}: {result.get('uri', '')}")
+
+
+def main():
+    posts = fetch_recent_posts()
+    state = load_state()
+    seen = set(state.get("seen_ids", []))
+
+    if not state.get("initialized"):
+        state["seen_ids"] = sorted(seen | {str(p["id"]) for p in posts})
+        state["initialized"] = True
+        save_state(state)
+        print(f"Initialisation terminée : {len(posts)} publications existantes enregistrées, sans les republier.")
+        return
+
+    new_posts = [p for p in posts if str(p["id"]) not in seen]
+    new_posts.sort(key=lambda p: p.get("created_timestamp", 0))
+
+    if not new_posts:
+        print("Aucune nouvelle publication.")
+        return
+
+    session = bluesky_session()
+    for post in new_posts:
+        publish_to_bluesky(session, post)
+        seen.add(str(post["id"]))
+        state["seen_ids"] = sorted(seen)
+        save_state(state)
+
+    print(f"Terminé : {len(new_posts)} nouvelle(s) publication(s) relayée(s).")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"ERREUR : {exc}", file=sys.stderr)
+        sys.exit(1)
