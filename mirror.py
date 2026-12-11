@@ -40,7 +40,7 @@ def fetch_recent_posts():
     results = payload.get("results") or []
     posts = []
     for item in results:
-        if item.get("type") != "status" or not item.get("id"):
+        if not item.get("id"):
             continue
         author = item.get("author") or {}
         if author.get("screen_name", "").lower() not in ("", SOURCE_HANDLE.lower()):
@@ -48,6 +48,8 @@ def fetch_recent_posts():
         if not (item.get("text") or "").strip():
             continue
         posts.append(item)
+    if not posts:
+        raise RuntimeError("La timeline X est vide ou indisponible : initialisation annulée par sécurité.")
     return posts
 
 
