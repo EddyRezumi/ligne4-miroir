@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -82,7 +83,7 @@ def publish_to_bluesky(session, post):
     record = {
         "$type": "app.bsky.feed.post",
         "text": text,
-        "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+        "createdAt": datetime.fromtimestamp(float(post["created_timestamp"]), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z") if post.get("created_timestamp") else time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
         "embed": {
             "$type": "app.bsky.embed.external",
             "external": {
