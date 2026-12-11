@@ -3,12 +3,11 @@ import os
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
 SOURCE_HANDLE = "Ligne4_RATP"
-BLUESKY_HANDLE = os.environ.get("BLUESKY_HANDLE", "ligne4-mirroir.bsky.social")
+BLUESKY_HANDLE = os.environ.get("BLUESKY_HANDLE") or "ligne4-mirroir.bsky.social"
 APP_PASSWORD = os.environ.get("BLUESKY_APP_PASSWORD")
 STATE_PATH = Path("state.json")
 FX_API = "https://api.fxtwitter.com"
