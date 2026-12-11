@@ -31,7 +31,7 @@ jobs:
 
           # Fenêtre de 24 heures pour vérifier la syntaxe from: et since_time.
           since = int(time.time()) - 24 * 60 * 60
-          query = f"from:Ligne4_RATP since_time:{since}"
+          query = f"from:Ligne4_RATP -filter:replies since_time:{since}"
           params = urllib.parse.urlencode({
               "query": query,
               "queryType": "Latest",
@@ -65,15 +65,14 @@ jobs:
               print("Réponse non JSON :", raw[:1200])
               sys.exit(1)
 
-          print("Statut API :", data.get("status"))
-          print("Message API :", data.get("msg"))
-          if data.get("status") != "success":
-              print("Détail :", json.dumps(data, ensure_ascii=False)[:1200])
-              sys.exit(1)
-
+          # advanced_search renvoie directement tweets à la racine du JSON.
           tweets = data.get("tweets") or []
+          if not isinstance(tweets, list):
+              print("Réponse inattendue :", json.dumps(data, ensure_ascii=False)[:1200])
+              sys.exit(1)
           print("Publications trouvées :", len(tweets))
           print("Page suivante disponible :", data.get("has_next_page"))
+          print("Curseur suivant présent :", bool(data.get("next_cursor")))
           print("Curseur suivant présent :", bool(data.get("next_cursor")))
 
           for index, tweet in enumerate(tweets[:5], start=1):
