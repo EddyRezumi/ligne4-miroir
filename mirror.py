@@ -80,12 +80,34 @@ def fetch_recent_posts():
             "Accept": "application/rss+xml, application/xml, text/xml",
         },
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            raw = response.read()
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")
-        raise RuntimeError(f"HTTP {exc.code} sur le flux RSS : {detail[:500]}") from exc
+    raw = None
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read()
+            print(f"Flux RSS récupéré avec succès (tentative {attempt}/3).")
+            break
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")
+            last_error = RuntimeError(
+                f"HTTP {exc.code} sur le flux RSS : {detail[:500]}"
+            )
+            if exc.code not in (500, 502, 503, 504) or attempt == 3:
+                raise last_error from exc
+            print(f"Erreur serveur FxTwitter HTTP {exc.code}, nouvelle tentative dans {attempt * 10} secondes...")
+            import time
+            time.sleep(attempt * 10)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            last_error = RuntimeError(f"Erreur réseau sur le flux RSS : {exc}")
+            if attempt == 3:
+                raise last_error from exc
+            print(f"Erreur réseau, nouvelle tentative dans {attempt * 10} secondes...")
+            import time
+            time.sleep(attempt * 10)
+
+    if raw is None:
+        raise last_error or RuntimeError("Impossible de récupérer le flux RSS.")
 
     try:
         root = ET.fromstring(raw)
