@@ -1,12 +1,9 @@
 import json
 import os
-import re
 import sys
-import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 SOURCE_HANDLE = "Ligne4_RATP"
@@ -36,51 +33,38 @@ def request_json(url, payload=None, headers=None):
 
 
 def fetch_recent_posts():
-    page_url = f"https://x.com/{SOURCE_HANDLE}"
-    request = urllib.request.Request(
-        page_url,
-        headers={"User-Agent": USER_AGENT, "Accept": "text/html"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            html = response.read().decode("utf-8", "replace")
-    except Exception as exc:
-        raise RuntimeError(f"Impossible de lire la page X : {exc}") from exc
-
-    ids = list(dict.fromkeys(re.findall(
-        rf"/{re.escape(SOURCE_HANDLE)}/status/(\d+)", html
-    )))
-    if not ids:
-        raise RuntimeError("Aucun identifiant de publication trouvé sur X : synchronisation annulée.")
-
+    # Use FxTwitter's documented timeline endpoint instead of scraping x.com,
+    # which may block requests from GitHub-hosted runners.
+    url = f"{FX_API}/2/profile/{SOURCE_HANDLE}/statuses?count=30"
+    payload = request_json(url)
+    results = payload.get("results") or []
     posts = []
-    for post_id in ids[:30]:
-        payload = request_json(f"{FX_API}/{SOURCE_HANDLE}/status/{post_id}")
-        tweet = payload.get("tweet") or {}
-        author = tweet.get("author") or {}
-        author_handle = (author.get("screen_name") or author.get("username") or "").lower()
+
+    for item in results:
+        if item.get("type") not in (None, "status"):
+            continue
+        author = item.get("author") or {}
+        author_handle = (author.get("screen_name") or "").lower()
         if author_handle and author_handle != SOURCE_HANDLE.lower():
             continue
 
-        post_text = (tweet.get("text") or tweet.get("full_text") or "").strip()
-        if not post_text:
+        post_id = item.get("id")
+        post_text = (item.get("text") or "").strip()
+        if not post_id or not post_text:
             continue
 
-        timestamp = tweet.get("created_timestamp")
-        if not timestamp and tweet.get("created_at"):
-            try:
-                timestamp = parsedate_to_datetime(tweet["created_at"]).timestamp()
-            except (TypeError, ValueError, OverflowError):
-                timestamp = 0
-
         posts.append({
-            "id": str(tweet.get("id") or post_id),
+            "id": str(post_id),
             "text": post_text,
-            "created_timestamp": float(timestamp or 0),
+            "created_timestamp": float(item.get("created_timestamp") or 0),
         })
 
     if not posts:
-        raise RuntimeError("Aucune publication récupérée via FxTwitter : synchronisation annulée.")
+        raise RuntimeError(
+            "Aucune publication récupérée via la timeline FxTwitter. "
+            f"Réponse reçue : {json.dumps(payload, ensure_ascii=False)[:500]}"
+        )
+    print(f"{len(posts)} publication(s) récupérée(s) depuis la timeline FxTwitter.")
     return posts
 
 
