@@ -1,4 +1,8 @@
 {
-  "initialized": false,
-  "seen_ids": []
+  "initialized": true,
+  "seen_ids": [
+    "2131329172077170836",
+    "2131411055494471836"
+  ],
+  "last_checked_timestamp": 1797014194
 }
