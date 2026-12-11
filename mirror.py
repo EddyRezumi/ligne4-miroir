@@ -27,19 +27,19 @@ class TextExtractor(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag in ("p", "br", "div", "li"):
-            self.parts.append("\\n")
+            self.parts.append("\n")
 
     def handle_endtag(self, tag):
         if tag in ("p", "div", "li"):
-            self.parts.append("\\n")
+            self.parts.append("\n")
 
     def handle_data(self, data):
         self.parts.append(data)
 
     def get_text(self):
         text = "".join(self.parts)
-        lines = [re.sub(r"\\s+", " ", line).strip() for line in text.splitlines()]
-        return "\\n".join(line for line in lines if line).strip()
+        lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
+        return "\n".join(line for line in lines if line).strip()
 
 
 def request_json(url, payload=None, headers=None):
@@ -99,10 +99,10 @@ def fetch_recent_posts():
     posts = []
     for item in channel.findall("item"):
         link = (item.findtext("link") or item.findtext("guid") or "").strip()
-        match = re.search(r"/status/(\\d+)", link)
+        match = re.search(r"/status/(\d+)", link)
         if not match:
             guid = (item.findtext("guid") or "").strip()
-            match = re.search(r"(\\d{10,})", guid)
+            match = re.search(r"(\d{10,})", guid)
         if not match:
             continue
 
@@ -138,7 +138,7 @@ def load_state():
 
 def save_state(state):
     STATE_PATH.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2) + "\\n",
+        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
