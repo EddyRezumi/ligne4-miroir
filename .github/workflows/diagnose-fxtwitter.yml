@@ -1,4 +1,4 @@
-name: Diagnostic FxTwitter
+name: Diagnostic sources X alternatives
 
 on:
   workflow_dispatch:
@@ -10,17 +10,17 @@ jobs:
   diagnose:
     runs-on: ubuntu-latest
     steps:
-      - name: Tester les endpoints FxTwitter
+      - name: Tester les sources publiques alternatives
         run: |
           python - <<'PY'
-          import json
           import urllib.request
           import urllib.error
 
           urls = [
-              "https://api.fxtwitter.com/2/profile/Ligne4_RATP",
-              "https://api.fxtwitter.com/2/profile/Ligne4_RATP/statuses?count=5",
-              "https://api.fxtwitter.com/Ligne4_RATP",
+              "https://fxtwitter.com/Ligne4_RATP/feed.xml",
+              "https://mobile.twstalker.com/Ligne4_RATP",
+              "https://twstalker.com/Ligne4_RATP",
+              "https://rsshub.app/twitter/user/Ligne4_RATP",
           ]
 
           for url in urls:
@@ -30,19 +30,15 @@ jobs:
                   headers={"User-Agent": "Mozilla/5.0 (compatible; Ligne4Mirror/1.0)"}
               )
               try:
-                  with urllib.request.urlopen(req, timeout=20) as response:
+                  with urllib.request.urlopen(req, timeout=25) as response:
                       body = response.read().decode("utf-8", errors="replace")
                       print("HTTP:", response.status)
-                      try:
-                          data = json.loads(body)
-                          print("JSON keys:", list(data.keys()))
-                          print("Response:", json.dumps(data, ensure_ascii=False)[:1200])
-                      except Exception:
-                          print("Body:", body[:1200])
+                      print("Content-Type:", response.headers.get("Content-Type"))
+                      print("Body excerpt:", body[:1800].replace("\\n", " "))
               except urllib.error.HTTPError as error:
                   body = error.read().decode("utf-8", errors="replace")
                   print("HTTP:", error.code)
-                  print("Body:", body[:1200])
+                  print("Body:", body[:700])
               except Exception as error:
                   print("ERROR:", repr(error))
           PY
