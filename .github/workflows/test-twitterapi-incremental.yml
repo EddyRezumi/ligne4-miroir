@@ -1,0 +1,88 @@
+name: Test recherche incrémentale TwitterAPI.io
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Tester la recherche des publications récentes
+        env:
+          TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.parse
+          import urllib.request
+          import urllib.error
+
+          key = os.environ.get("TWITTERAPI_IO_KEY", "").strip()
+          if not key:
+              print("ERREUR : secret TWITTERAPI_IO_KEY absent ou vide.")
+              sys.exit(1)
+
+          # Fenêtre de 24 heures pour vérifier la syntaxe from: et since_time.
+          since = int(time.time()) - 24 * 60 * 60
+          query = f"from:Ligne4_RATP since_time:{since}"
+          params = urllib.parse.urlencode({
+              "query": query,
+              "queryType": "Latest",
+          })
+          url = "https://api.twitterapi.io/twitter/tweet/advanced_search?" + params
+          request = urllib.request.Request(
+              url,
+              headers={
+                  "X-API-Key": key,
+                  "Accept": "application/json",
+                  "User-Agent": "ligne4-miroir-diagnostic/1.0",
+              },
+          )
+
+          print("Recherche :", query)
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  raw = response.read().decode("utf-8", errors="replace")
+                  print("HTTP :", response.status)
+          except urllib.error.HTTPError as error:
+              print("HTTP :", error.code)
+              print("Réponse :", error.read().decode("utf-8", errors="replace")[:1200])
+              sys.exit(1)
+          except Exception as error:
+              print("ERREUR réseau :", repr(error))
+              sys.exit(1)
+
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError:
+              print("Réponse non JSON :", raw[:1200])
+              sys.exit(1)
+
+          print("Statut API :", data.get("status"))
+          print("Message API :", data.get("msg"))
+          if data.get("status") != "success":
+              print("Détail :", json.dumps(data, ensure_ascii=False)[:1200])
+              sys.exit(1)
+
+          tweets = data.get("tweets") or []
+          print("Publications trouvées :", len(tweets))
+          print("Page suivante disponible :", data.get("has_next_page"))
+          print("Curseur suivant présent :", bool(data.get("next_cursor")))
+
+          for index, tweet in enumerate(tweets[:5], start=1):
+              print(f"\\n--- Publication {index} ---")
+              print("ID :", tweet.get("id"))
+              print("Date :", tweet.get("createdAt"))
+              print("URL :", tweet.get("url"))
+              print("Texte :", (tweet.get("text") or "").replace("\\n", " ")[:300])
+              print("Auteur :", (tweet.get("author") or {}).get("userName"))
+
+          print("\\nTEST RÉUSSI : la recherche incrémentale répond correctement.")
+          PY
