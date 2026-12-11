@@ -1,0 +1,92 @@
+name: Test TwitterAPI.io
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Tester la récupération des dernières publications
+        env:
+          TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.parse
+          import urllib.request
+          import urllib.error
+
+          key = os.environ.get("TWITTERAPI_IO_KEY", "").strip()
+          if not key:
+              print("ERREUR : le secret TWITTERAPI_IO_KEY est absent ou vide.")
+              sys.exit(1)
+
+          params = urllib.parse.urlencode({
+              "userName": "Ligne4_RATP",
+              "includeReplies": "false",
+          })
+          url = "https://api.twitterapi.io/twitter/user/last_tweets?" + params
+          request = urllib.request.Request(
+              url,
+              headers={
+                  "X-API-Key": key,
+                  "Accept": "application/json",
+                  "User-Agent": "ligne4-miroir-diagnostic/1.0",
+              },
+          )
+
+          print("Requête : récupération de la première page de @Ligne4_RATP")
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  raw = response.read().decode("utf-8", errors="replace")
+                  print("HTTP :", response.status)
+          except urllib.error.HTTPError as error:
+              body = error.read().decode("utf-8", errors="replace")
+              print("HTTP :", error.code)
+              print("Réponse :", body[:1200])
+              sys.exit(1)
+          except Exception as error:
+              print("ERREUR réseau :", repr(error))
+              sys.exit(1)
+
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError:
+              print("Réponse non JSON :", raw[:1200])
+              sys.exit(1)
+
+          print("Statut API :", data.get("status"))
+          print("Message API :", data.get("msg"))
+
+          if data.get("status") != "success":
+              print("La clé est peut-être valide, mais l'API n'a pas renvoyé les données attendues.")
+              print("Détail :", json.dumps(data, ensure_ascii=False)[:1200])
+              sys.exit(1)
+
+          payload = data.get("data") or {}
+          tweets = payload.get("tweets") or []
+          print("Publications reçues :", len(tweets))
+          print("Page suivante disponible :", data.get("has_next_page"))
+
+          if not tweets:
+              print("La requête a réussi, mais aucune publication n'a été renvoyée.")
+              sys.exit(0)
+
+          for index, tweet in enumerate(tweets[:3], start=1):
+              print(f"\\n--- Publication {index} ---")
+              print("ID :", tweet.get("id"))
+              print("Date :", tweet.get("createdAt"))
+              print("URL :", tweet.get("url"))
+              print("Texte :", (tweet.get("text") or "").replace("\\n", " ")[:350])
+              author = tweet.get("author") or {}
+              print("Auteur :", author.get("userName"))
+
+          print("\\nTEST RÉUSSI : la clé et la récupération de la timeline fonctionnent.")
+          PY
