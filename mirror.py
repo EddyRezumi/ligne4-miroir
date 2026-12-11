@@ -1,45 +1,24 @@
 import json
 import os
-import re
 import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from html import unescape
-from html.parser import HTMLParser
 from pathlib import Path
 
 SOURCE_HANDLE = "Ligne4_RATP"
 BLUESKY_HANDLE = os.environ.get("BLUESKY_HANDLE") or "ligne4-mirroir.bsky.social"
 APP_PASSWORD = os.environ.get("BLUESKY_APP_PASSWORD")
+TWITTERAPI_IO_KEY = os.environ.get("TWITTERAPI_IO_KEY")
 STATE_PATH = Path("state.json")
-RSS_URL = f"https://fxtwitter.com/{SOURCE_HANDLE}/feed.xml"
+TWITTER_API = "https://api.twitterapi.io/twitter/tweet/advanced_search"
 BSKY_API = "https://bsky.social/xrpc"
 USER_AGENT = "Mozilla/5.0 (compatible; ligne4-miroir/1.0)"
-
-
-class TextExtractor(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("p", "br", "div", "li"):
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag in ("p", "div", "li"):
-            self.parts.append("\n")
-
-    def handle_data(self, data):
-        self.parts.append(data)
-
-    def get_text(self):
-        text = "".join(self.parts)
-        lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
-        return "\n".join(line for line in lines if line).strip()
+INITIAL_LOOKBACK_SECONDS = 24 * 60 * 60
+OVERLAP_SECONDS = 5 * 60
+MAX_SEARCH_PAGES = 10
 
 
 def request_json(url, payload=None, headers=None):
@@ -59,103 +38,116 @@ def request_json(url, payload=None, headers=None):
         raise RuntimeError(f"HTTP {exc.code} sur {url}: {detail[:500]}") from exc
 
 
-def rss_item_text(item):
-    description = item.findtext("description") or ""
-    if description:
-        parser = TextExtractor()
-        parser.feed(unescape(description))
-        text = parser.get_text()
-        if text:
-            return text
-
-    title = item.findtext("title") or ""
-    return unescape(title).strip()
-
-
-def fetch_recent_posts():
-    request = urllib.request.Request(
-        RSS_URL,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/rss+xml, application/xml, text/xml",
-        },
-    )
-    raw = None
-    last_error = None
-    for attempt in range(1, 4):
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                raw = response.read()
-            print(f"Flux RSS récupéré avec succès (tentative {attempt}/3).")
-            break
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")
-            last_error = RuntimeError(
-                f"HTTP {exc.code} sur le flux RSS : {detail[:500]}"
-            )
-            if exc.code not in (500, 502, 503, 504) or attempt == 3:
-                raise last_error from exc
-            print(f"Erreur serveur FxTwitter HTTP {exc.code}, nouvelle tentative dans {attempt * 10} secondes...")
-            import time
-            time.sleep(attempt * 10)
-        except (urllib.error.URLError, TimeoutError) as exc:
-            last_error = RuntimeError(f"Erreur réseau sur le flux RSS : {exc}")
-            if attempt == 3:
-                raise last_error from exc
-            print(f"Erreur réseau, nouvelle tentative dans {attempt * 10} secondes...")
-            import time
-            time.sleep(attempt * 10)
-
-    if raw is None:
-        raise last_error or RuntimeError("Impossible de récupérer le flux RSS.")
-
+def parse_created_at(value):
+    if not value:
+        return 0
     try:
-        root = ET.fromstring(raw)
-    except ET.ParseError as exc:
-        raise RuntimeError(f"Le flux FxTwitter n'est pas un XML RSS valide : {exc}") from exc
-
-    channel = root.find("channel")
-    if channel is None:
-        raise RuntimeError("Le flux FxTwitter ne contient pas de canal RSS.")
-
-    posts = []
-    for item in channel.findall("item"):
-        link = (item.findtext("link") or item.findtext("guid") or "").strip()
-        match = re.search(r"/status/(\d+)", link)
-        if not match:
-            guid = (item.findtext("guid") or "").strip()
-            match = re.search(r"(\d{10,})", guid)
-        if not match:
-            continue
-
-        post_text = rss_item_text(item)
-        if not post_text:
-            continue
-
-        pub_date = item.findtext("pubDate") or ""
+        return int(datetime.strptime(value, "%a %b %d %H:%M:%S %z %Y").timestamp())
+    except (TypeError, ValueError, OverflowError):
         try:
-            created_timestamp = parsedate_to_datetime(pub_date).timestamp()
+            return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
         except (TypeError, ValueError, OverflowError):
-            created_timestamp = 0
+            return 0
 
-        posts.append({
-            "id": match.group(1),
-            "text": post_text,
-            "created_timestamp": created_timestamp,
-        })
 
-    if not posts:
-        raise RuntimeError("Le flux RSS FxTwitter est accessible, mais aucune publication exploitable n'a été trouvée.")
+def fetch_recent_posts(since_timestamp):
+    if not TWITTERAPI_IO_KEY:
+        raise RuntimeError("Le secret TWITTERAPI_IO_KEY n'est pas configuré dans GitHub.")
 
-    print(f"{len(posts)} publication(s) récupérée(s) depuis le flux RSS FxTwitter.")
-    print(f"Dernière mise à jour du flux : {channel.findtext('lastBuildDate') or 'non précisée'}.")
+    query = f"from:{SOURCE_HANDLE} -filter:replies since_time:{int(since_timestamp)}"
+    cursor = None
+    posts_by_id = {}
+
+    for page_number in range(1, MAX_SEARCH_PAGES + 1):
+        params = {"query": query, "queryType": "Latest"}
+        if cursor:
+            params["cursor"] = cursor
+        url = TWITTER_API + "?" + urllib.parse.urlencode(params)
+        request = urllib.request.Request(
+            url,
+            headers={
+                "X-API-Key": TWITTERAPI_IO_KEY,
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            },
+        )
+
+        response_data = None
+        for attempt in range(1, 4):
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    response_data = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", "replace")
+                if exc.code == 429 and attempt < 3:
+                    delay = attempt * 5
+                    print(f"Limitation API HTTP 429, nouvelle tentative dans {delay}s.")
+                    time.sleep(delay)
+                    continue
+                raise RuntimeError(
+                    f"TwitterAPI.io HTTP {exc.code}: {detail[:500]}"
+                ) from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if attempt < 3:
+                    delay = attempt * 5
+                    print(f"Erreur réseau TwitterAPI.io, nouvelle tentative dans {delay}s.")
+                    time.sleep(delay)
+                    continue
+                raise RuntimeError(f"Erreur réseau TwitterAPI.io : {exc}") from exc
+
+        if response_data is None:
+            raise RuntimeError("TwitterAPI.io n'a retourné aucune réponse exploitable.")
+        if response_data.get("status") == "error":
+            raise RuntimeError(
+                f"Erreur API TwitterAPI.io : {response_data.get('msg', 'raison inconnue')}"
+            )
+
+        tweets = response_data.get("tweets") or []
+        if not isinstance(tweets, list):
+            raise RuntimeError("Réponse TwitterAPI.io inattendue : 'tweets' n'est pas une liste.")
+
+        print(f"Page API {page_number} : {len(tweets)} publication(s).")
+        for tweet in tweets:
+            tweet_id = str(tweet.get("id") or "")
+            text = (tweet.get("text") or "").strip()
+            author = (tweet.get("author") or {}).get("userName", "")
+            if not tweet_id or not text:
+                continue
+            if author and author.lower() != SOURCE_HANDLE.lower():
+                continue
+            if tweet.get("isReply"):
+                continue
+
+            posts_by_id[tweet_id] = {
+                "id": tweet_id,
+                "text": text,
+                "created_timestamp": parse_created_at(tweet.get("createdAt")),
+            }
+
+        has_next_page = bool(response_data.get("has_next_page"))
+        next_cursor = response_data.get("next_cursor")
+        if not has_next_page or not next_cursor or not tweets:
+            break
+        cursor = next_cursor
+    else:
+        raise RuntimeError(
+            f"La recherche dépasse {MAX_SEARCH_PAGES} pages ; arrêt de sécurité pour éviter une récupération incomplète."
+        )
+
+    posts = list(posts_by_id.values())
+    print(f"Total : {len(posts)} publication(s) exploitable(s) récupérée(s).")
     return posts
 
 
 def load_state():
     if not STATE_PATH.exists():
-        return {"initialized": False, "seen_ids": []}
-    return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        return {"initialized": False, "seen_ids": [], "last_checked_timestamp": 0}
+    state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    state.setdefault("initialized", False)
+    state.setdefault("seen_ids", [])
+    state.setdefault("last_checked_timestamp", 0)
+    return state
 
 
 def save_state(state):
@@ -217,32 +209,52 @@ def publish_to_bluesky(session, post):
 
 
 def main():
-    posts = fetch_recent_posts()
     state = load_state()
-    seen = set(state.get("seen_ids", []))
+    now = int(time.time())
 
     if not state.get("initialized"):
-        state["seen_ids"] = sorted(seen | {str(p["id"]) for p in posts})
-        state["initialized"] = True
-        save_state(state)
-        print(f"Initialisation terminée : {len(posts)} publications existantes enregistrées, sans les republier.")
-        return
+        since_timestamp = now - INITIAL_LOOKBACK_SECONDS
+        print("Première exécution : initialisation sans publication Bluesky.")
+    else:
+        previous_check = int(state.get("last_checked_timestamp") or now)
+        since_timestamp = max(0, previous_check - OVERLAP_SECONDS)
+        print(
+            "Recherche incrémentale depuis "
+            + datetime.fromtimestamp(since_timestamp, timezone.utc).isoformat()
+        )
 
-    new_posts = [p for p in posts if str(p["id"]) not in seen]
-    new_posts.sort(key=lambda p: p.get("created_timestamp", 0))
+    posts = fetch_recent_posts(since_timestamp)
+    seen = set(str(post_id) for post_id in state.get("seen_ids", []))
 
-    if not new_posts:
-        print("Aucune nouvelle publication.")
-        return
-
-    session = bluesky_session()
-    for post in new_posts:
-        publish_to_bluesky(session, post)
-        seen.add(str(post["id"]))
+    if not state.get("initialized"):
+        seen.update(str(post["id"]) for post in posts)
         state["seen_ids"] = sorted(seen)
+        state["initialized"] = True
+        state["last_checked_timestamp"] = now
         save_state(state)
+        print(
+            f"Initialisation terminée : {len(posts)} publication(s) enregistrée(s), "
+            "sans les republier sur Bluesky."
+        )
+        return
 
-    print(f"Terminé : {len(new_posts)} nouvelle(s) publication(s) relayée(s).")
+    new_posts = [post for post in posts if str(post["id"]) not in seen]
+    new_posts.sort(key=lambda post: post.get("created_timestamp", 0))
+
+    if new_posts:
+        session = bluesky_session()
+        for post in new_posts:
+            publish_to_bluesky(session, post)
+            seen.add(str(post["id"]))
+            state["seen_ids"] = sorted(seen)
+            save_state(state)
+    else:
+        print("Aucune nouvelle publication.")
+
+    state["seen_ids"] = sorted(seen)
+    state["last_checked_timestamp"] = now
+    save_state(state)
+    print(f"Vérification terminée : {len(new_posts)} nouvelle(s) publication(s) relayée(s).")
 
 
 if __name__ == "__main__":
