@@ -1,0 +1,66 @@
+name: Test TwittrAPI
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-api:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test TwittrAPI search
+        env:
+          TWITTRAPI_API_KEY: ${{ secrets.TWITTRAPI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.parse
+          import urllib.request
+          import urllib.error
+
+          key = os.environ.get("TWITTRAPI_API_KEY")
+          if not key:
+              raise SystemExit("Secret TWITTRAPI_API_KEY manquant dans GitHub.")
+
+          query = "from:Ligne4_RATP -filter:replies"
+          params = urllib.parse.urlencode({
+              "searchItem": query,
+              "category": "Latest",
+              "count": 20,
+              "format": "simple",
+          })
+          url = "https://api.twittrapi.com/search?" + params
+          request = urllib.request.Request(
+              url,
+              headers={"X-API-KEY": key, "Accept": "application/json"},
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  status = response.status
+                  payload = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as error:
+              print(f"HTTP: {error.code}")
+              print(error.read().decode("utf-8", errors="replace")[:3000])
+              raise SystemExit(1)
+
+          print(f"HTTP: {status}")
+          if isinstance(payload, dict):
+              tweets = payload.get("data", [])
+              print(f"Nombre de publications: {len(tweets) if isinstance(tweets, list) else 'format inattendu'}")
+              print(f"hasNextPage: {payload.get('hasNextPage')}")
+              print(f"nextCursor présent: {bool(payload.get('nextCursor'))}")
+              if isinstance(tweets, list):
+                  for index, tweet in enumerate(tweets[:5], 1):
+                      if not isinstance(tweet, dict):
+                          continue
+                      author = tweet.get("author") or {}
+                      print(f"--- Publication {index} ---")
+                      print("ID:", tweet.get("id") or tweet.get("rest_id") or "absent")
+                      print("Auteur:", author.get("userName") or author.get("username") or author.get("screen_name") or "non renseigné")
+                      print("Date:", tweet.get("createdAt") or tweet.get("created_at") or "non renseignée")
+                      print("Texte:", (tweet.get("text") or tweet.get("fullText") or tweet.get("full_text") or "")[:500])
+          else:
+              print("Réponse JSON inattendue:", str(payload)[:3000])
+              raise SystemExit(1)
+          PY
