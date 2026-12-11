@@ -1,0 +1,62 @@
+name: Diagnostic instances Nitter
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Tester les flux RSS Nitter
+        run: |
+          python - <<'PY'
+          import urllib.request
+          import urllib.error
+          import xml.etree.ElementTree as ET
+
+          urls = [
+              "https://nitter.ip6arpa.uk/Ligne4_RATP/rss",
+              "https://nitter.tiekoetter.is/Ligne4_RATP/rss",
+              "https://nitter.gq/Ligne4_RATP/rss",
+              "https://xitter.gq/Ligne4_RATP/rss",
+              "https://teapaw.org/Ligne4_RATP/rss",
+              "https://teapawt.net/Ligne4_RATP/rss",
+              "https://teapawt.org/Ligne4_RATP/rss",
+              "https://goyimx.com/Ligne4_RATP/rss",
+          ]
+
+          for url in urls:
+              print("\\n--- " + url + " ---", flush=True)
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "User-Agent": "Mozilla/5.0 (compatible; ligne4-miroir/1.0)",
+                      "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as response:
+                      body = response.read().decode("utf-8", errors="replace")
+                      print("HTTP:", response.status, flush=True)
+                      print("URL finale:", response.geturl(), flush=True)
+                      print("Content-Type:", response.headers.get("Content-Type"), flush=True)
+                      try:
+                          root = ET.fromstring(body)
+                          items = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
+                          print("XML valide ; publications:", len(items), flush=True)
+                          if items:
+                              first = items[0]
+                              title = first.findtext("title") or first.findtext("{http://www.w3.org/2005/Atom}title") or ""
+                              print("Première publication:", title[:220], flush=True)
+                      except ET.ParseError:
+                          print("Réponse non XML:", body[:350].replace("\\n", " "), flush=True)
+              except urllib.error.HTTPError as error:
+                  body = error.read().decode("utf-8", errors="replace")
+                  print("HTTP:", error.code, "Réponse:", body[:350].replace("\\n", " "), flush=True)
+              except Exception as error:
+                  print("ERREUR:", repr(error), flush=True)
+          PY
